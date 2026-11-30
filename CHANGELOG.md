@@ -2,6 +2,29 @@
 
 All notable changes to `@itc-steve/pi-herdr` are documented here.
 
+## [2.0.5] — 2026-11-30 (local)
+
+Cross-space annotation coverage and hardening after a two-reviewer audit of the 2.0.4 patch.
+
+### Changed
+- `[cross-space: …]` note now covers send / stop / focus / pane_split / pane_move (was read/watch/run only), carries the requested pane ref, and is mirrored into `details.crossWorkspace`.
+- Label resolution only treats genuine "not found" misses as misses; CLI errors and aborts propagate instead of surfacing as "pane not found".
+- Global-fallback hits are annotated even when the caller's own workspace cannot be determined.
+
+### Fixed
+- Workers (`PI_HERD_WORKER=1`) can no longer repoint the active run via `herd run create/use`.
+- `projectKey()` falls back to `PWD` when `process.cwd()` throws ENOENT (deleted cwd mid-session).
+
+### Added
+- `test/runs.test.ts`: automated regression tests for the per-project active-run pointer (isolation, legacy `.active` ignored, projectKey stability). `npm test` is no longer vacuous.
+
+## [2.0.4] — 2026-11-30 (local)
+
+### Fixed
+- Cross-space silent pane reads: label resolution prefers the caller's current workspace (resolved at call time from the session's own pane); global fallback hits are annotated instead of silent. Pane lists no longer conflate UI-focused with the session's own pane.
+- Herd active-run pointer is per-project (keyed by cwd) instead of a single machine-global `.active` file; run meta records the creating cwd.
+
+
 ## [2.0.3] — 2026-11-18
 
 **Compatibility:** Requires Pi 1.5.0+ and Node.js 22.19+. No configuration migration from 2.0.2. Finish or abort active herd jobs, update, then `/reload` before spawning new workers. The core adapter targets herdr-core 0.1.17 used by Ovis Electron Desktop.

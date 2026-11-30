@@ -62,7 +62,14 @@ export function activePath(sessionDir: string): string {
  * projects isolated while still sharing one run store.
  */
 function projectKey(): string {
-  const cwd = process.cwd();
+  let cwd: string;
+  try {
+    cwd = process.cwd();
+  } catch {
+    // cwd deleted/renamed mid-session: uv_cwd throws ENOENT. Fall back to the
+    // inherited PWD so herd actions degrade to a stable key instead of dying.
+    cwd = process.env.PWD || "unknown-cwd";
+  }
   const slug =
     cwd
       .replace(/[^a-zA-Z0-9]+/g, "-")

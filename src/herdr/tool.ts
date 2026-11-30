@@ -284,6 +284,8 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 
 		const isAmbiguous = (error: unknown) =>
 			error instanceof Error && /Ambiguous pane label/.test(error.message);
+		const isLabelMiss = (error: unknown) =>
+			error instanceof Error && /not found as id or label/.test(error.message);
 		const resolveIn = async (panes: PaneInfo[]): Promise<PaneResolution> => {
 			const byLabel = resolvePaneRefByLabel(ref, panes);
 			const alias = [...managedPanes.entries()].find(([, managedPane]) => managedPane.paneId === byLabel.pane_id)?.[0];
@@ -298,34 +300,47 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 		// is never silent.
 		if (workspaceHint) {
 			const workspace = await requireWorkspaceRef(workspaceHint, signal);
+			const panes = await getWorkspacePanes(workspace.workspace_id, signal);
 			try {
-				return await resolveIn(await getWorkspacePanes(workspace.workspace_id, signal));
+				return await resolveIn(panes);
 			} catch (error) {
 				if (isAmbiguous(error)) throw error;
-				return null;
+				if (isLabelMiss(error)) return null;
+				throw error;
 			}
 		}
 
-		const current = await getCurrentPaneInfo(signal).catch(() => null);
+		const current = await getCurrentPaneInfo(signal).catch((error) => {
+			if (signal?.aborted) throw error;
+			return null;
+		});
 		if (current?.workspace_id) {
+			const panes = await getWorkspacePanes(current.workspace_id, signal);
 			try {
-				return await resolveIn(await getWorkspacePanes(current.workspace_id, signal));
+				return await resolveIn(panes);
 			} catch (error) {
 				if (isAmbiguous(error)) throw error;
-				// Not resolvable in the caller's workspace — fall through to the
-				// global search below.
+				if (isLabelMiss(error)) {
+					// Not resolvable in the caller's workspace — fall through to the
+					// global search below. Fetch and other errors propagate.
+				} else {
+					throw error;
+				}
 			}
 		}
 
+		const panes = await getAllPanes(signal);
 		try {
-			const resolved = await resolveIn(await getAllPanes(signal));
-			if (current?.workspace_id && resolved.pane.workspace_id && resolved.pane.workspace_id !== current.workspace_id) {
-				resolved.crossWorkspaceLabel = await workspaceLabelOf(resolved.pane.workspace_id, signal);
+			const resolved = await resolveIn(panes);
+			const callerWorkspace = current?.workspace_id;
+			if (resolved.pane.workspace_id && (!callerWorkspace || resolved.pane.workspace_id !== callerWorkspace)) {
+				resolved.crossWorkspaceLabel = (await workspaceLabelOf(resolved.pane.workspace_id, signal)) ?? "unknown";
 			}
 			return resolved;
 		} catch (error) {
 			if (isAmbiguous(error)) throw error;
-			return null;
+			if (isLabelMiss(error)) return null;
+			throw error;
 		}
 	}
 
@@ -361,9 +376,9 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 	}
 
 	/** Prefix for results whose label only matched outside the caller's own workspace. */
-	function crossSpaceNote(resolved: PaneResolution): string {
+	function crossSpaceNote(resolved: PaneResolution, ref?: string): string {
 		return resolved.crossWorkspaceLabel
-			? `[cross-space: '${resolved.alias ?? "pane"}' resolved in workspace '${resolved.crossWorkspaceLabel}']`
+			? `[cross-space: '${resolved.alias ?? ref ?? "pane"}' resolved in workspace '${resolved.crossWorkspaceLabel}']`
 			: "";
 	}
 
@@ -883,9 +898,10 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 							["agent", "focus", resolved.pane.pane_id],
 							signal,
 						);
+						const note = crossSpaceNote(resolved, params.pane);
 						return {
-							content: [{ type: "text", text: `Focused pane '${resolved.alias || resolved.pane.pane_id}'` }],
-							details: withSnapshot({ action: "focus", target: "pane", agent: response.result.agent }),
+							content: [{ type: "text", text: `${note ? `${note}\n` : ""}Focused pane '${resolved.alias || resolved.pane.pane_id}'` }],
+							details: withSnapshot({ action: "focus", target: "pane", agent: response.result.agent, crossWorkspace: resolved.crossWorkspaceLabel ?? undefined }),
 						};
 					}
 					throw new Error("'workspace', 'tab', or 'pane' is required for focus");
@@ -951,10 +967,11 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 
 					const sourceLabel = sourcePane.alias || paneRef;
 					const aliasText = params.newPane ? `, aliased as '${params.newPane}'` : "";
+					const note = crossSpaceNote(sourcePane, paneRef);
 					return {
 						content: [{
 							type: "text",
-							text: `Created pane '${splitPane.pane_id}' by splitting '${sourceLabel}' ${direction}${aliasText}`,
+							text: `${note ? `${note}\n` : ""}Created pane '${splitPane.pane_id}' by splitting '${sourceLabel}' ${direction}${aliasText}`,
 						}],
 						details: withSnapshot({
 							action: "pane_split",
@@ -964,6 +981,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 							newPaneId: splitPane.pane_id,
 							direction,
 							workspaceId: splitPane.workspace_id,
+							crossWorkspace: sourcePane.crossWorkspaceLabel ?? undefined,
 						}),
 					};
 				}
@@ -1049,10 +1067,11 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 					if (moved && resolved.alias) {
 						recordAlias(resolved.alias, moved.pane_id, moved.workspace_id);
 					}
+					const note = crossSpaceNote(resolved, paneRef);
 					return {
 						content: [{
 							type: "text",
-							text: `Moved pane '${resolved.alias || paneRef}' → ${moveTo}` +
+							text: `${note ? `${note}\n` : ""}Moved pane '${resolved.alias || paneRef}' → ${moveTo}` +
 								(moved ? ` (now ${moved.pane_id})` : ""),
 						}],
 						details: withSnapshot({
@@ -1061,6 +1080,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 							paneId: moved?.pane_id ?? resolved.pane.pane_id,
 							alias: resolved.alias,
 							result: response.result,
+							crossWorkspace: resolved.crossWorkspaceLabel ?? undefined,
 						}),
 					};
 				}
@@ -1108,7 +1128,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 					);
 
 					const paneLabel = targetPane.alias || paneRef;
-					const note = crossSpaceNote(targetPane);
+					const note = crossSpaceNote(targetPane, paneRef);
 					return {
 						content: [
 							{
@@ -1122,6 +1142,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 							paneId: targetPane.pane.pane_id,
 							command,
 							workspaceId: targetPane.pane.workspace_id,
+							crossWorkspace: targetPane.crossWorkspaceLabel ?? undefined,
 						}),
 					};
 				}
@@ -1143,7 +1164,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 						signal,
 					);
 
-					const note = crossSpaceNote(resolved);
+					const note = crossSpaceNote(resolved, paneRef);
 					return {
 						content: [{ type: "text", text: note ? `${note}\n${formatReadOutput(output)}` : formatReadOutput(output) }],
 						details: withSnapshot({
@@ -1151,6 +1172,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 							pane: resolved.alias || paneRef,
 							paneId: resolved.pane.pane_id,
 							source: params.source ?? "recent",
+							crossWorkspace: resolved.crossWorkspaceLabel ?? undefined,
 						}),
 					};
 				}
@@ -1202,7 +1224,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 						}>(args, signal);
 						const matched = response.result;
 						const text = matched.read?.text ? formatReadOutput(matched.read.text) : matched.matched_line;
-						const note = crossSpaceNote(resolved);
+						const note = crossSpaceNote(resolved, paneRef);
 
 						return {
 							content: [{ type: "text", text: `${note ? `${note}\n` : ""}Matched: ${matched.matched_line}\n\n${text}` }],
@@ -1212,6 +1234,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 								paneId: resolved.pane.pane_id,
 								matchedLine: matched.matched_line,
 								elapsed: Math.floor((Date.now() - startTime) / 1000),
+								crossWorkspace: resolved.crossWorkspaceLabel ?? undefined,
 							}),
 						};
 					} finally {
@@ -1311,14 +1334,16 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 					}
 
 					const desc = [params.text && `"${params.text}"`, params.keys].filter(Boolean).join(" + ");
+					const note = crossSpaceNote(resolved, paneRef);
 					return {
-						content: [{ type: "text", text: `Sent ${desc} to pane '${resolved.alias || paneRef}'` }],
+						content: [{ type: "text", text: `${note ? `${note}\n` : ""}Sent ${desc} to pane '${resolved.alias || paneRef}'` }],
 						details: withSnapshot({
 							action: "send",
 							pane: resolved.alias || paneRef,
 							paneId: resolved.pane.pane_id,
 							text: params.text,
 							keys: params.keys,
+							crossWorkspace: resolved.crossWorkspaceLabel ?? undefined,
 						}),
 					};
 				}
@@ -1336,12 +1361,14 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 					await execHerdr(["pane", "close", resolved.pane.pane_id], signal);
 					if (resolved.alias) forgetAlias(resolved.alias);
 
+					const note = crossSpaceNote(resolved, paneRef);
 					return {
-						content: [{ type: "text", text: `Closed pane '${resolved.alias || paneRef}'` }],
+						content: [{ type: "text", text: `${note ? `${note}\n` : ""}Closed pane '${resolved.alias || paneRef}'` }],
 						details: withSnapshot({
 							action: "stop",
 							pane: resolved.alias || paneRef,
 							paneId: resolved.pane.pane_id,
+							crossWorkspace: resolved.crossWorkspaceLabel ?? undefined,
 						}),
 					};
 				}

@@ -118,6 +118,12 @@ export async function executeHerd(
   if (action === "run") {
     ensureHerdConfigFile();
     const ra = params.runAction ?? "list";
+    if ((ra === "create" || ra === "use") && process.env.PI_HERD_WORKER === "1") {
+      throw new Error(
+        "Workers cannot change the active run (herd run create/use). " +
+          "Ask the parent to repoint the run, or pass run= explicitly on spawn.",
+      );
+    }
     if (ra === "create") {
       if (!params.name?.trim()) {
         throw new Error("run create requires name=");
