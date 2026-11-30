@@ -19,6 +19,14 @@ pi install git:github.com/yzqzy/pi-herdr
 
 pi 会直接 clone 本仓库到 `~/.pi/agent/git/github.com/yzqzy/pi-herdr` 并按 `package.json` 里的 `pi` manifest 加载扩展和技能，全程不碰 npm registry。
 
+注意：pi 的 `git:` 源固定走 **https** clone。直连 github.com 超时的网络下，先用 SSH 预 clone 到同一路径再装 —— pi 的安装器对已存在的目录只做 fetch + reset（用的是目录里 origin 的 remote），后续 `pi update --extensions` 同样走这个 remote：
+
+```bash
+git clone git@github.com:yzqzy/pi-herdr \
+  ~/.pi/agent/git/github.com/yzqzy/pi-herdr
+pi install git:github.com/yzqzy/pi-herdr
+```
+
 从 npm 源迁移过来的，先移除旧源再装：
 
 ```bash
