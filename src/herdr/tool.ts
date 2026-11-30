@@ -258,11 +258,13 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 		return pane.rect.width >= 80 && pane.rect.width >= pane.rect.height * 2 ? "right" : "down";
 	}
 
+	type PaneResolution = { pane: PaneInfo; alias?: string; crossWorkspaceLabel?: string | null };
+
 	async function resolvePaneRef(
 		ref: string,
 		signal?: AbortSignal,
 		workspaceHint?: string,
-	): Promise<{ pane: PaneInfo; alias?: string } | null> {
+	): Promise<PaneResolution | null> {
 		const managed = managedPanes.get(ref);
 		if (managed) {
 			const pane = await getPaneInfo(managed.paneId, signal);
@@ -280,22 +282,49 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 			return { pane, alias };
 		}
 
-		// Label resolve: scoped workspace first, then all workspaces (terminals outside herd).
-		let panes: PaneInfo[];
-		if (workspaceHint) {
-			const workspace = await requireWorkspaceRef(workspaceHint, signal);
-			panes = await getWorkspacePanes(workspace.workspace_id, signal);
-		} else {
-			panes = await getAllPanes(signal);
-		}
-		try {
+		const isAmbiguous = (error: unknown) =>
+			error instanceof Error && /Ambiguous pane label/.test(error.message);
+		const resolveIn = async (panes: PaneInfo[]): Promise<PaneResolution> => {
 			const byLabel = resolvePaneRefByLabel(ref, panes);
 			const alias = [...managedPanes.entries()].find(([, managedPane]) => managedPane.paneId === byLabel.pane_id)?.[0];
-			return { pane: byLabel, alias };
-		} catch (error) {
-			if (error instanceof Error && /Ambiguous pane label/.test(error.message)) {
-				throw error;
+			return { pane: byLabel, alias, crossWorkspaceLabel: null };
+		};
+
+		// Label resolve. An explicit workspace hint wins. Otherwise the caller's
+		// own workspace is tried first — resolved at call time from the session's
+		// own pane (HERDR_PANE_ID → workspace_id), never hardcoded. Only when the
+		// label is not resolvable there does the search widen to all workspaces
+		// (terminals outside herd), and a cross-workspace hit is annotated so it
+		// is never silent.
+		if (workspaceHint) {
+			const workspace = await requireWorkspaceRef(workspaceHint, signal);
+			try {
+				return await resolveIn(await getWorkspacePanes(workspace.workspace_id, signal));
+			} catch (error) {
+				if (isAmbiguous(error)) throw error;
+				return null;
 			}
+		}
+
+		const current = await getCurrentPaneInfo(signal).catch(() => null);
+		if (current?.workspace_id) {
+			try {
+				return await resolveIn(await getWorkspacePanes(current.workspace_id, signal));
+			} catch (error) {
+				if (isAmbiguous(error)) throw error;
+				// Not resolvable in the caller's workspace — fall through to the
+				// global search below.
+			}
+		}
+
+		try {
+			const resolved = await resolveIn(await getAllPanes(signal));
+			if (current?.workspace_id && resolved.pane.workspace_id && resolved.pane.workspace_id !== current.workspace_id) {
+				resolved.crossWorkspaceLabel = await workspaceLabelOf(resolved.pane.workspace_id, signal);
+			}
+			return resolved;
+		} catch (error) {
+			if (isAmbiguous(error)) throw error;
 			return null;
 		}
 	}
@@ -304,7 +333,7 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 		ref: string,
 		signal?: AbortSignal,
 		workspaceHint?: string,
-	): Promise<{ pane: PaneInfo; alias?: string }> {
+	): Promise<PaneResolution> {
 		const hadAlias = managedPanes.has(ref);
 		const resolved = await resolvePaneRef(ref, signal, workspaceHint);
 		if (resolved) return resolved;
@@ -315,6 +344,27 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 			`Pane '${ref}' not found as alias, id, or unique label.` +
 				(workspaceHint ? ` Scoped to workspace '${workspaceHint}'.` : " Try herdr list with scope=all."),
 		);
+	}
+
+	/** Human-readable workspace label for a workspace id, or null. */
+	async function workspaceLabelOf(
+		workspaceId: string | undefined | null,
+		signal?: AbortSignal,
+	): Promise<string | null> {
+		if (!workspaceId) return null;
+		try {
+			const hit = (await getWorkspaceList(signal)).find((w) => w.workspace_id === workspaceId);
+			return hit ? hit.label || hit.workspace_id : null;
+		} catch {
+			return null;
+		}
+	}
+
+	/** Prefix for results whose label only matched outside the caller's own workspace. */
+	function crossSpaceNote(resolved: PaneResolution): string {
+		return resolved.crossWorkspaceLabel
+			? `[cross-space: '${resolved.alias ?? "pane"}' resolved in workspace '${resolved.crossWorkspaceLabel}']`
+			: "";
 	}
 
 	function formatReadOutput(output: string): string {
@@ -333,7 +383,8 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 	function summarizePane(pane: PaneInfo, alias?: string, currentPaneId?: string): string {
 		const name = alias || pane.label || pane.pane_id;
 		const flags = [
-			pane.pane_id === currentPaneId || pane.focused ? "current" : null,
+			pane.pane_id === currentPaneId ? "current" : null,
+			pane.focused && pane.pane_id !== currentPaneId ? "focused" : null,
 			pane.agent ? pane.agent : null,
 			pane.agent_status !== "unknown" ? pane.agent_status : null,
 		]
@@ -1057,11 +1108,12 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 					);
 
 					const paneLabel = targetPane.alias || paneRef;
+					const note = crossSpaceNote(targetPane);
 					return {
 						content: [
 							{
 								type: "text",
-								text: `Started '${command}' in pane '${paneLabel}' (${targetPane.pane.pane_id})\n\n${formatReadOutput(initialOutput)}`,
+								text: `${note ? `${note}\n` : ""}Started '${command}' in pane '${paneLabel}' (${targetPane.pane.pane_id})\n\n${formatReadOutput(initialOutput)}`,
 							},
 						],
 						details: withSnapshot({
@@ -1091,8 +1143,9 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 						signal,
 					);
 
+					const note = crossSpaceNote(resolved);
 					return {
-						content: [{ type: "text", text: formatReadOutput(output) }],
+						content: [{ type: "text", text: note ? `${note}\n${formatReadOutput(output)}` : formatReadOutput(output) }],
 						details: withSnapshot({
 							action: "read",
 							pane: resolved.alias || paneRef,
@@ -1149,9 +1202,10 @@ export function registerHerdrTool(pi: ExtensionAPI, coreClient?: CoreClient): vo
 						}>(args, signal);
 						const matched = response.result;
 						const text = matched.read?.text ? formatReadOutput(matched.read.text) : matched.matched_line;
+						const note = crossSpaceNote(resolved);
 
 						return {
-							content: [{ type: "text", text: `Matched: ${matched.matched_line}\n\n${text}` }],
+							content: [{ type: "text", text: `${note ? `${note}\n` : ""}Matched: ${matched.matched_line}\n\n${text}` }],
 							details: withSnapshot({
 								action: "watch",
 								pane: paneLabel,

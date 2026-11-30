@@ -13,6 +13,8 @@ export type RunMeta = {
   name: string;
   goal?: string;
   createdAt: string;
+  /** Project root the run was created from (informational). */
+  cwd?: string;
 };
 
 const TEMPLATE_FILES: Record<string, (goal?: string) => string> = {
@@ -48,7 +50,28 @@ export function runsRoot(sessionDir: string): string {
 }
 
 export function activePath(sessionDir: string): string {
-  return join(runsRoot(sessionDir), ".active");
+  return join(runsRoot(sessionDir), `.active.${projectKey()}`);
+}
+
+/**
+ * Per-project active-run pointer key, derived from the caller's cwd at call
+ * time. `sessionDir` (~/.pi/agent/herd) is shared by every pi session on the
+ * machine, so a single global `.active` file let one project's
+ * `herd run create/use` silently become the default spawn target of another
+ * project. Keying the pointer by cwd keeps concurrent sessions in different
+ * projects isolated while still sharing one run store.
+ */
+function projectKey(): string {
+  const cwd = process.cwd();
+  const slug =
+    cwd
+      .replace(/[^a-zA-Z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .toLowerCase()
+      .slice(0, 48) || "root";
+  let hash = 5381;
+  for (const ch of cwd) hash = ((hash * 33) ^ (ch.codePointAt(0) ?? 0)) >>> 0;
+  return `${slug}-${hash.toString(36)}`;
 }
 
 export function createRun(
@@ -72,6 +95,7 @@ export function createRun(
     name: slug,
     goal: goal?.trim() || undefined,
     createdAt: new Date().toISOString(),
+    cwd: process.cwd(),
   };
   writeFileSync(join(runDir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
   writeFileSync(join(runDir, "journal.jsonl"), "");
@@ -118,8 +142,11 @@ export function requireActiveOrRef(
 ): { runId: string; runDir: string } {
   const runId = run?.trim() || getActiveRun(sessionDir);
   if (!runId) {
+    const known = listRuns(sessionDir).slice(0, 5);
     throw new Error(
-      "No active run. Create one with herd run create name=… or pass run=",
+      "No active run for this project. Create one with herd run create name=…, " +
+        "adopt one with herd run use <id>, or pass run=." +
+        (known.length ? ` Known runs: ${known.join(", ")}.` : ""),
     );
   }
   // allow bare slug match

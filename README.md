@@ -32,9 +32,18 @@ pi install git:github.com/yzqzy/pi-herdr
 - pi 侧跑 `pi update --extensions`（或重启 pi / `/reload`），会 fetch 并 reset 到 main
 - pi 的 clone 目录会被 reset 到远端，**不要**直接改 `~/.pi/agent/git/` 下面的副本，改了会被覆盖
 
+## 本地补丁（相对上游 2.0.3）
+
+上游消失前最后一版有两个多项目并发场景下的缺陷，在本副本修掉（2026-11-30，v2.0.4）：
+
+1. **跨 space 静默读**（`src/herdr/tool.ts`）：按 label 解析 pane 时，原来的兜底是搜索全部 workspace，label 全局唯一时会静默命中别的项目的 pane。现在：显式 `workspace=` 参数优先；否则先在调用方当前 workspace 内解析（每次调用时从会话自己的 `HERDR_PANE_ID` 动态取，无硬编码）；仅当本 space 内解析不到才回退全局搜索，且跨 space 命中会在输出前加一行 `[cross-space: '<label>' resolved in workspace '<名字>']`，不再静默。另：列表里 UI 焦点 pane 不再和 `(current)` 混用，分开标 `(focused)`。
+2. **派任务串 run**（`src/runs.ts`）：`sessionDir`（默认 `~/.pi/agent/herd`）是全机共享的，`.active` 指针却是全局唯一文件，A 项目 `herd run create` 之后，B 项目不显式带 `run=` 的派任务会落进 A 的 run。现在 active 指针按调用方 cwd 动态生成（`.active.<路径slug>-<hash>`），各项目各指各的 run；新建 run 时把 cwd 记进 `meta.json` 备查。没有对应指针时报错会提示 `herd run create / use`，并列出已知 run。
+
+迁移：老的全局 `.active` 文件不再读取，各项目首次派任务前跑一次 `herd run use <已有run id>`（或 `herd run create`）即可。
+
 ## 维护策略
 
-冻结使用，不主动开发。只在两种情况下动代码：
+冻结使用，不主动开发。除下面两类情况外，只在缺陷影响正确性时动代码（见「本地补丁」）：
 
 1. pi 大版本升级破坏了扩展 API（当前要求 pi 1.5.0+、Node 22.19+）
 2. herdr / herdr-core 协议变更导致 core 适配层失效
