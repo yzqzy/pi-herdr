@@ -1,8 +1,8 @@
-# pi-herdr（自持副本）
+# pi-herdr
 
-[`@itc-steve/pi-herdr`](https://www.npmjs.com/package/@itc-steve/pi-herdr) 2.0.3 的个人维护副本。
+[`@itc-steve/pi-herdr`](https://www.npmjs.com/package/@itc-steve/pi-herdr) 2.0.3 的 vendor 副本，内容与上游最后一版完全一致，未做任何修改。
 
-上游作者在 2026 年 11 月底把包从 npm unpublish、删除了 GitHub 仓库，npm 账号一并注销，没有留下任何声明。这个仓库从 npmmirror（淘宝镜像）缓存的官方 tarball 固化而来，作为 pi 的 git 安装源继续使用。
+上游作者在 2026 年 11 月底把包从 npm unpublish、删除了 GitHub 仓库，npm 账号一并注销，没有留下任何声明。上游已无任何公开仓库，这个仓库不是 fork，是从 npmmirror（淘宝镜像）缓存的官方 tarball 固化而来，作为 pi 的 git 安装源继续使用。包名保留上游 scope `@itc-steve`，以示代码归属。
 
 ## 来源与完整性
 
